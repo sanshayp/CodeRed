@@ -18,6 +18,10 @@ public class TriageManager {
         triageQueue.offer(patient);
     }
 
+    public void removePatient(Patient patient) {
+        triageQueue.remove(patient);
+    }
+
     public Patient pollNextPatient() {
         return triageQueue.poll();
     }

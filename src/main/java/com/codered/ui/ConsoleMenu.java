@@ -96,9 +96,10 @@ public class ConsoleMenu {
         List<Bed> beds = hospitalService.getBeds();
         List<Admission> activeAdmissions = hospitalService.getActiveAdmissions();
         long critical = patients.stream()
-                .filter(patient -> patient.getEmergencyLevel() == EmergencyLevel.CRITICAL && !patient.isAdmitted())
+                .filter(patient -> patient.getEmergencyLevel() == EmergencyLevel.CRITICAL
+                        && patientStatus(patient).equals("WAITING"))
                 .count();
-        long waiting = patients.stream().filter(patient -> !patient.isAdmitted()).count();
+        long waiting = hospitalService.getTriageQueue().size();
         long availableBeds = beds.stream().filter(Bed::isAvailable).count();
         long availableDoctors = doctors.stream().filter(Doctor::isAvailable).count();
 
@@ -170,8 +171,8 @@ public class ConsoleMenu {
         List<Patient> patients = hospitalService.getPatients();
         ui.menu("SEVERITY FILTER", List.of("0. All severities", "1. Critical", "2. Urgent", "3. Normal"));
         int severityChoice = ui.integer("Severity: ", 0, 3);
-        ui.menu("CARE STATUS FILTER", List.of("0. All patients", "1. Waiting", "2. Admitted"));
-        int statusChoice = ui.integer("Care status: ", 0, 2);
+        ui.menu("CARE STATUS FILTER", List.of("0. All patients", "1. Waiting", "2. Admitted", "3. Discharged"));
+        int statusChoice = ui.integer("Care status: ", 0, 3);
 
         EmergencyLevel severity = switch (severityChoice) {
             case 1 -> EmergencyLevel.CRITICAL;
@@ -181,11 +182,23 @@ public class ConsoleMenu {
         };
         Predicate<Patient> filter = patient -> severity == null || patient.getEmergencyLevel() == severity;
         if (statusChoice == 1) {
-            filter = filter.and(patient -> !patient.isAdmitted());
+            filter = filter.and(patient -> patientStatus(patient).equals("WAITING"));
         } else if (statusChoice == 2) {
             filter = filter.and(Patient::isAdmitted);
+        } else if (statusChoice == 3) {
+            filter = filter.and(patient -> patientStatus(patient).equals("DISCHARGED"));
         }
         showPatients(patients.stream().filter(filter).toList());
+    }
+
+    private String patientStatus(Patient patient) {
+        if (patient.isAdmitted()) {
+            return "ADMITTED";
+        }
+        if (hospitalService.hasAdmissionHistory(patient.getPatientId())) {
+            return "DISCHARGED";
+        }
+        return "WAITING";
     }
 
     private void showPatients(List<Patient> patients) {
@@ -201,9 +214,9 @@ public class ConsoleMenu {
                         Integer.toString(patient.getAge()),
                         patient.getGender().name(),
                         ui.severity(patient.getEmergencyLevel()),
-                        patient.isAdmitted() ? "ADMITTED" : "WAITING",
+                        patientStatus(patient),
                         safe(patient.getDoctorId()),
-                        patient.isAdmitted() ? "-" : waitingTime(patient)
+                        patientStatus(patient).equals("WAITING") ? waitingTime(patient) : "-"
                 ))
                 .toList();
         ui.table("PATIENT RECORDS", List.of(
@@ -227,10 +240,10 @@ public class ConsoleMenu {
                 List.of("Contact", safe(patient.getContact())),
                 List.of("Symptoms", safe(patient.getSymptoms())),
                 List.of("Severity", ui.severity(patient.getEmergencyLevel())),
-                List.of("Status", patient.isAdmitted() ? "ADMITTED" : "WAITING"),
+                List.of("Status", patientStatus(patient)),
                 List.of("Assigned doctor", safe(patient.getDoctorId())),
                 List.of("Arrival", Instant.ofEpochMilli(patient.getArrivalTimeMillis()).toString()),
-                List.of("Waiting time", patient.isAdmitted() ? "-" : waitingTime(patient))
+                List.of("Waiting time", patientStatus(patient).equals("WAITING") ? waitingTime(patient) : "-")
         ));
         List<Admission> admissions = hospitalService.getActiveAdmissions().stream()
                 .filter(admission -> admission.getPatientId().equals(patient.getPatientId()))

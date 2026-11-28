@@ -96,13 +96,12 @@ public class HospitalAnalytics {
                 .filter(patient -> patient.getEmergencyLevel() == EmergencyLevel.NORMAL)
                 .count();
 
-        Set<String> activelyAdmittedPatientIds = admissions.stream()
-                .filter(Admission::isActive)
+        Set<String> admittedOrDischargedPatientIds = admissions.stream()
                 .map(Admission::getPatientId)
                 .collect(Collectors.toSet());
         Instant now = Instant.now();
         double averageWaitingMinutes = patients.stream()
-                .filter(patient -> !patient.isAdmitted() && !activelyAdmittedPatientIds.contains(patient.getPatientId()))
+                .filter(patient -> !admittedOrDischargedPatientIds.contains(patient.getPatientId()))
                 .mapToLong(patient -> Math.max(0,
                         Duration.between(Instant.ofEpochMilli(patient.getArrivalTimeMillis()), now).toMinutes()))
                 .average()

@@ -55,7 +55,7 @@ public class HospitalService {
             }
         }
         for (Patient patient : patientRepository.findAll()) {
-            if (!patient.isAdmitted()) {
+            if (!patient.isAdmitted() && !hasAdmissionHistory(patient.getPatientId())) {
                 triageManager.enqueuePatient(patient);
             }
         }
@@ -136,13 +136,19 @@ public class HospitalService {
     }
 
     public List<Patient> getTriageQueue() {
-        return getPatients().stream()
+        return triageManager.getQueueSnapshot().stream()
                 .filter(patient -> !patient.isAdmitted())
+                .filter(patient -> !hasAdmissionHistory(patient.getPatientId()))
                 .sorted(java.util.Comparator
                         .comparingInt((Patient patient) -> patient.getEmergencyLevel().getPriorityRank())
                         .thenComparingLong(Patient::getArrivalTimeMillis)
                         .thenComparingLong(Patient::getArrivalSequence))
                 .toList();
+    }
+
+    public boolean hasAdmissionHistory(String patientId) {
+        return admissionRepository.findAll().stream()
+                .anyMatch(admission -> admission.getPatientId().equals(patientId));
     }
 
     public Patient nextTriagePatient() {
@@ -199,6 +205,7 @@ public class HospitalService {
             patient.setDoctorId(doctorId);
             patient.setAdmitted(true);
             patientRepository.update(patient);
+            triageManager.removePatient(patient);
 
             String admissionId = "ADM-" + nextNumericId(
                     admissionRepository.findAll().stream().map(Admission::getAdmissionId).toList(), "ADM-");
