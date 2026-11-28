@@ -1,0 +1,6 @@
+# IntelliJ
+.idea/
+*.iml
+
+# Local database credentials
+/config/db.properties
