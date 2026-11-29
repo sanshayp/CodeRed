@@ -37,10 +37,10 @@ java -cp target/classes:target/dependency/* com.codered.app.CodeRedApp
 ```
 
 ## Database requirement
-The project uses MySQL Connector/J 8.4.0 with JDBC and defaults to `jdbc:mysql://localhost:3306/mydb` as the `root` user. The password is not stored in the repository. Set `DB_PASSWORD` or create the ignored local file `config/db.properties`:
+The project uses MySQL Connector/J 8.4.0 with JDBC and defaults to `jdbc:mysql://localhost:3306/codered_db` as the `root` user. The password is not stored in the repository. Set `DB_PASSWORD` or create the ignored local file `config/db.properties`:
 
 ```properties
-db.url=jdbc:mysql://localhost:3306/mydb?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+db.url=jdbc:mysql://localhost:3306/codered_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
 db.username=root
 db.password=<your MySQL password>
 ```
