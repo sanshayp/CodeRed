@@ -14,29 +14,29 @@ public class TriageManager {
                     .thenComparingLong(Patient::getArrivalSequence)
     );
 
-    public void enqueuePatient(Patient patient) {
+    public synchronized void enqueuePatient(Patient patient) {
         triageQueue.offer(patient);
     }
 
-    public void removePatient(Patient patient) {
+    public synchronized void removePatient(Patient patient) {
         triageQueue.remove(patient);
     }
 
-    public Patient pollNextPatient() {
+    public synchronized Patient pollNextPatient() {
         return triageQueue.poll();
     }
 
-    public List<Patient> getQueueSnapshot() {
+    public synchronized List<Patient> getQueueSnapshot() {
         List<Patient> patients = new ArrayList<>(triageQueue);
         patients.sort(triageQueue.comparator());
         return patients;
     }
 
-    public boolean hasPatients() {
+    public synchronized boolean hasPatients() {
         return !triageQueue.isEmpty();
     }
 
-    public int getQueueSize() {
+    public synchronized int getQueueSize() {
         return triageQueue.size();
     }
 }
