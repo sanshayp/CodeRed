@@ -245,8 +245,6 @@ public class HospitalService {
             Bed bed = bedManager.findBedById(activeAdmission.getBedId());
             if (bed != null) {
                 bedManager.releaseBed(activeAdmission.getBedId());
-                bed.setStatus(BedStatus.AVAILABLE);
-                bed.setPatientId(null);
                 bedRepository.update(bed);
             }
 

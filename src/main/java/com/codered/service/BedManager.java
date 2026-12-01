@@ -55,19 +55,14 @@ public class BedManager {
         return bed;
     }
 
-    public synchronized void releaseBed(String bedId) throws InterruptedException {
+    public synchronized void releaseBed(String bedId) {
         Bed bed = beds.stream()
                 .filter(current -> current.getBedId().equals(bedId))
                 .findFirst()
                 .orElseThrow(() -> new BedUnavailableException("Bed not found: " + bedId));
 
-        bed.setStatus(BedStatus.CLEANING);
-        bed.setPatientId(null);
-        notifyAll();
-
-        wait(500);
-
         bed.setStatus(BedStatus.AVAILABLE);
+        bed.setPatientId(null);
         notifyAll();
     }
 
