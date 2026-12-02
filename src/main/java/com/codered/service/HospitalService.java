@@ -136,13 +136,10 @@ public class HospitalService {
     }
 
     public List<Patient> getTriageQueue() {
+        // The snapshot already comes back in TRIAGE_ORDER, the filters keep that order.
         return triageManager.getQueueSnapshot().stream()
                 .filter(patient -> !patient.isAdmitted())
                 .filter(patient -> !hasAdmissionHistory(patient.getPatientId()))
-                .sorted(java.util.Comparator
-                        .comparingInt((Patient patient) -> patient.getEmergencyLevel().getPriorityRank())
-                        .thenComparingLong(Patient::getArrivalTimeMillis)
-                        .thenComparingLong(Patient::getArrivalSequence))
                 .toList();
     }
 

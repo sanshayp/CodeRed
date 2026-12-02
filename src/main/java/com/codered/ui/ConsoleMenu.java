@@ -10,6 +10,7 @@ import com.codered.model.Bed;
 import com.codered.model.Doctor;
 import com.codered.model.Patient;
 import com.codered.service.HospitalService;
+import com.codered.service.TriageManager;
 
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
@@ -259,12 +260,7 @@ public class ConsoleMenu {
 
     private void showTriageQueue() {
         ui.header("TRIAGE QUEUE", "Highest acuity first; equal severity ordered by arrival");
-        List<Patient> waiting = hospitalService.getTriageQueue().stream()
-                .filter(patient -> !patient.isAdmitted())
-                .sorted(Comparator.comparingInt((Patient patient) -> patient.getEmergencyLevel().getPriorityRank())
-                        .thenComparingLong(Patient::getArrivalTimeMillis)
-                        .thenComparingLong(Patient::getArrivalSequence))
-                .toList();
+        List<Patient> waiting = hospitalService.getTriageQueue();
         if (waiting.isEmpty()) {
             showEmpty("The triage queue is clear. No patients are waiting.");
             return;
@@ -379,8 +375,7 @@ public class ConsoleMenu {
                 .toList();
         List<Patient> candidates = hospitalService.getTriageQueue().stream()
                 .filter(patient -> !patient.isAdmitted() && !activePatientIds.contains(patient.getPatientId()))
-                .sorted(Comparator.comparingInt((Patient patient) -> patient.getEmergencyLevel().getPriorityRank())
-                        .thenComparingLong(Patient::getArrivalTimeMillis))
+                .sorted(TriageManager.TRIAGE_ORDER)
                 .toList();
         Patient patient = choosePatient(candidates);
         if (patient == null) {
