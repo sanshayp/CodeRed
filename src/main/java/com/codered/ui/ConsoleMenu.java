@@ -92,15 +92,14 @@ public class ConsoleMenu {
     }
 
     private void showDashboard() {
-        List<Patient> patients = hospitalService.getPatients();
         List<Doctor> doctors = hospitalService.getDoctors();
         List<Bed> beds = hospitalService.getBeds();
         List<Admission> activeAdmissions = hospitalService.getActiveAdmissions();
-        long critical = patients.stream()
-                .filter(patient -> patient.getEmergencyLevel() == EmergencyLevel.CRITICAL
-                        && patientStatus(patient).equals("WAITING"))
+        List<Patient> waitingQueue = hospitalService.getTriageQueue();
+        long waiting = waitingQueue.size();
+        long critical = waitingQueue.stream()
+                .filter(patient -> patient.getEmergencyLevel() == EmergencyLevel.CRITICAL)
                 .count();
-        long waiting = hospitalService.getTriageQueue().size();
         long availableBeds = beds.stream().filter(Bed::isAvailable).count();
         long availableDoctors = doctors.stream().filter(Doctor::isAvailable).count();
 
