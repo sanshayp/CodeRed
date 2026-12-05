@@ -12,3 +12,6 @@
 # Local/editor and log files
 .DS_Store
 *.log
+
+# CSV exports written by the analytics menu
+/reports/
