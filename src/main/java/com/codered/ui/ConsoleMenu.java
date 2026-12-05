@@ -417,10 +417,13 @@ public class ConsoleMenu {
             showEmpty("There are no eligible waiting patients to admit.");
             return null;
         }
-        ui.table("ELIGIBLE PATIENTS", List.of("#", "Patient ID", "Name", "Severity", "Waiting"), patients.stream()
-                .map(patient -> List.of(Integer.toString(patients.indexOf(patient) + 1), patient.getPatientId(),
-                        patient.getName(), ui.severity(patient.getEmergencyLevel()), waitingTime(patient)))
-                .toList());
+        List<List<String>> rows = new ArrayList<>();
+        for (int index = 0; index < patients.size(); index++) {
+            Patient patient = patients.get(index);
+            rows.add(List.of(Integer.toString(index + 1), patient.getPatientId(), patient.getName(),
+                    ui.severity(patient.getEmergencyLevel()), waitingTime(patient)));
+        }
+        ui.table("ELIGIBLE PATIENTS", List.of("#", "Patient ID", "Name", "Severity", "Waiting"), rows);
         int selection = ui.integer("Patient number (0 to cancel): ", 0, patients.size());
         return selection == 0 ? null : patients.get(selection - 1);
     }
@@ -430,10 +433,13 @@ public class ConsoleMenu {
             showEmpty("No doctors are currently available.");
             return null;
         }
-        ui.table("AVAILABLE DOCTORS", List.of("#", "Doctor ID", "Name", "Specialization"), doctors.stream()
-                .map(doctor -> List.of(Integer.toString(doctors.indexOf(doctor) + 1), doctor.getDoctorId(),
-                        doctor.getName(), doctor.getSpecialization()))
-                .toList());
+        List<List<String>> rows = new ArrayList<>();
+        for (int index = 0; index < doctors.size(); index++) {
+            Doctor doctor = doctors.get(index);
+            rows.add(List.of(Integer.toString(index + 1), doctor.getDoctorId(), doctor.getName(),
+                    doctor.getSpecialization()));
+        }
+        ui.table("AVAILABLE DOCTORS", List.of("#", "Doctor ID", "Name", "Specialization"), rows);
         int selection = ui.integer("Doctor number (0 to cancel): ", 0, doctors.size());
         return selection == 0 ? null : doctors.get(selection - 1);
     }
@@ -444,10 +450,13 @@ public class ConsoleMenu {
             return null;
         }
         String preference = preferredDepartment(patient);
-        ui.table("AVAILABLE BEDS", List.of("#", "Bed ID", "Department", "Recommendation"), beds.stream()
-                .map(bed -> List.of(Integer.toString(beds.indexOf(bed) + 1), bed.getBedId(),
-                        bed.getDepartmentName(), bedPreference(patient, bed) == 0 ? "PREFERRED" : "Available"))
-                .toList());
+        List<List<String>> rows = new ArrayList<>();
+        for (int index = 0; index < beds.size(); index++) {
+            Bed bed = beds.get(index);
+            rows.add(List.of(Integer.toString(index + 1), bed.getBedId(), bed.getDepartmentName(),
+                    bedPreference(patient, bed) == 0 ? "PREFERRED" : "Available"));
+        }
+        ui.table("AVAILABLE BEDS", List.of("#", "Bed ID", "Department", "Recommendation"), rows);
         if (preference != null) {
             ui.footer("Recommended for " + patient.getEmergencyLevel() + ": " + preference
                     + " (other available beds remain selectable).");
@@ -479,19 +488,19 @@ public class ConsoleMenu {
         }
         Map<String, Patient> patients = hospitalService.getPatients().stream()
                 .collect(Collectors.toMap(Patient::getPatientId, patient -> patient, (first, ignored) -> first));
-        ui.table("ACTIVE ADMISSIONS", List.of("#", "Patient ID", "Patient", "Doctor", "Bed", "Severity"), activeAdmissions.stream()
-                .map(admission -> {
-                    Patient patient = patients.get(admission.getPatientId());
-                    return List.of(
-                            Integer.toString(activeAdmissions.indexOf(admission) + 1),
-                            admission.getPatientId(),
-                            patient == null ? "Unknown" : patient.getName(),
-                            admission.getDoctorId(),
-                            admission.getBedId(),
-                            ui.severity(admission.getEmergencyLevel())
-                    );
-                })
-                .toList());
+        List<List<String>> rows = new ArrayList<>();
+        for (int index = 0; index < activeAdmissions.size(); index++) {
+            Admission admission = activeAdmissions.get(index);
+            Patient patient = patients.get(admission.getPatientId());
+            rows.add(List.of(
+                    Integer.toString(index + 1),
+                    admission.getPatientId(),
+                    patient == null ? "Unknown" : patient.getName(),
+                    admission.getDoctorId(),
+                    admission.getBedId(),
+                    ui.severity(admission.getEmergencyLevel())));
+        }
+        ui.table("ACTIVE ADMISSIONS", List.of("#", "Patient ID", "Patient", "Doctor", "Bed", "Severity"), rows);
         int selection = ui.integer("Admission number (0 to cancel): ", 0, activeAdmissions.size());
         if (selection == 0) {
             return;
