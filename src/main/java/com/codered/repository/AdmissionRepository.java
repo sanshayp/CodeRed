@@ -10,6 +10,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 public class AdmissionRepository {
@@ -48,10 +49,13 @@ public class AdmissionRepository {
     public List<Admission> findAll() {
         try (Connection connection = databaseConnectionManager.getConnection()) {
             if (connection == null) {
-                return new ArrayList<>(inMemoryAdmissions);
+                return inMemoryAdmissions.stream()
+                        .sorted(Comparator.comparing(Admission::getAdmittedAt)
+                                .thenComparing(Admission::getAdmissionId))
+                        .toList();
             }
 
-            String sql = "SELECT * FROM admissions";
+            String sql = "SELECT * FROM admissions ORDER BY admitted_at, admission_id";
             List<Admission> admissions = new ArrayList<>();
             try (PreparedStatement statement = connection.prepareStatement(sql);
                  ResultSet resultSet = statement.executeQuery()) {
