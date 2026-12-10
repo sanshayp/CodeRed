@@ -72,15 +72,21 @@ public class DatabaseConnectionManager implements AutoCloseable {
 
     @Override
     public synchronized void close() {
-        if (physicalConnection != null) {
-            try {
+        try {
+            if (physicalConnection != null) {
                 physicalConnection.close();
-            } catch (SQLException e) {
-                throw new IllegalStateException("Unable to close the MySQL connection.", e);
-            } finally {
-                physicalConnection = null;
-                sharedConnection = null;
             }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Unable to close the MySQL connection.", e);
+        } finally {
+            physicalConnection = null;
+            sharedConnection = null;
+            // connectionAttempted used to stay true after a close, so every later
+            // getConnection() answered null and the repositories silently fell back to
+            // their in-memory lists -- writes looked successful and went nowhere.
+            // Reset both flags so the next call connects again and reports the result.
+            connectionAttempted = false;
+            connectionStatusReported = false;
         }
     }
 
