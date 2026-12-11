@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 public class HospitalService {
@@ -146,6 +147,18 @@ public class HospitalService {
     public boolean hasAdmissionHistory(String patientId) {
         return admissionRepository.findAll().stream()
                 .anyMatch(admission -> admission.getPatientId().equals(patientId));
+    }
+
+    /**
+     * Every admission recorded for one patient, oldest first, whether it is still
+     * active or already discharged.
+     */
+    public List<Admission> getAdmissionsFor(String patientId) {
+        return admissionRepository.findAll().stream()
+                .filter(admission -> admission.getPatientId().equals(patientId))
+                .sorted(Comparator.comparing(Admission::getAdmittedAt)
+                        .thenComparing(Admission::getAdmissionId))
+                .toList();
     }
 
     public Patient nextTriagePatient() {

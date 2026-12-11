@@ -245,15 +245,24 @@ public class ConsoleMenu {
                 List.of("Arrival", Instant.ofEpochMilli(patient.getArrivalTimeMillis()).toString()),
                 List.of("Waiting time", patientStatus(patient).equals("WAITING") ? waitingTime(patient) : "-")
         ));
-        List<Admission> admissions = hospitalService.getActiveAdmissions().stream()
-                .filter(admission -> admission.getPatientId().equals(patient.getPatientId()))
-                .toList();
-        if (!admissions.isEmpty()) {
-            Admission admission = admissions.get(0);
-            ui.table("ACTIVE ADMISSION", List.of("Admission ID", "Doctor", "Bed", "Admitted at"), List.of(
-                    List.of(admission.getAdmissionId(), admission.getDoctorId(), admission.getBedId(),
-                            admission.getAdmittedAt().format(TIMESTAMP_FORMAT))
-            ));
+        List<Admission> history = hospitalService.getAdmissionsFor(patient.getPatientId());
+        if (!history.isEmpty()) {
+            List<List<String>> rows = new ArrayList<>();
+            for (Admission admission : history) {
+                String dischargedAt;
+                if (admission.getDischargedAt() != null) {
+                    dischargedAt = admission.getDischargedAt().format(TIMESTAMP_FORMAT);
+                } else {
+                    dischargedAt = admission.isActive() ? "still admitted" : "-";
+                }
+                rows.add(List.of(
+                        admission.getAdmissionId(),
+                        admission.getDoctorId(),
+                        admission.getBedId(),
+                        admission.getAdmittedAt().format(TIMESTAMP_FORMAT),
+                        dischargedAt));
+            }
+            ui.table("ADMISSION HISTORY", List.of("Admission", "Doctor", "Bed", "Admitted", "Discharged"), rows);
         }
     }
 
