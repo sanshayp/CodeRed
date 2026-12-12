@@ -67,33 +67,6 @@ public class DatabaseInitializer {
                     """);
 
             statement.executeUpdate("""
-                    CREATE TABLE IF NOT EXISTS medical_records (
-                        record_id VARCHAR(50) PRIMARY KEY,
-                        patient_id VARCHAR(50) NOT NULL,
-                        doctor_id VARCHAR(50) NOT NULL,
-                        diagnosis TEXT,
-                        notes TEXT,
-                        created_at TIMESTAMP NOT NULL
-                    )
-                    """);
-
-            statement.executeUpdate("""
-                    CREATE TABLE IF NOT EXISTS triage_records (
-                        record_id INT AUTO_INCREMENT PRIMARY KEY,
-                        patient_id VARCHAR(50) NOT NULL,
-                        emergency_level VARCHAR(30) NOT NULL,
-                        triaged_at TIMESTAMP NOT NULL
-                    )
-                    """);
-
-            statement.executeUpdate("""
-                    CREATE TABLE IF NOT EXISTS departments (
-                        department_id VARCHAR(50) PRIMARY KEY,
-                        name VARCHAR(100) NOT NULL
-                    )
-                    """);
-
-            statement.executeUpdate("""
                     CREATE TABLE IF NOT EXISTS codered_audit_log (
                         id BIGINT AUTO_INCREMENT PRIMARY KEY,
                         action VARCHAR(30) NOT NULL,

@@ -37,12 +37,4 @@ public class TriageManager {
         patients.sort(triageQueue.comparator());
         return patients;
     }
-
-    public synchronized boolean hasPatients() {
-        return !triageQueue.isEmpty();
-    }
-
-    public synchronized int getQueueSize() {
-        return triageQueue.size();
-    }
 }

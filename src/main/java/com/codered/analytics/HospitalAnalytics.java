@@ -12,7 +12,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -149,10 +148,5 @@ public class HospitalAnalytics {
         );
 
         Files.writeString(outputPath, content);
-    }
-
-    public static Map<String, Long> patientCountsBySeverity(List<Patient> patients) {
-        return patients.stream()
-                .collect(Collectors.groupingBy(patient -> patient.getEmergencyLevel().name(), Collectors.counting()));
     }
 }

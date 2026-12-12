@@ -161,15 +161,6 @@ public class HospitalService {
                 .toList();
     }
 
-    public Patient nextTriagePatient() {
-        Patient patient = triageManager.pollNextPatient();
-        if (patient == null) {
-            return null;
-        }
-        patient.setAdmitted(false);
-        return patient;
-    }
-
     public Doctor assignAvailableDoctor() {
         Doctor doctor = doctorRepository.findAvailableDoctor();
         if (doctor == null) {
