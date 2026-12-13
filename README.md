@@ -4,6 +4,7 @@ CodeRed is a modular Java 17 emergency room management system for a second-year 
 
 ## Features
 - Patient registration, search, severity/status filters, and patient detail views
+- Patient details with the full admission history, active and discharged
 - Priority-ordered triage queue with elapsed waiting times and critical-case alerts
 - Doctor directory with availability and active workload
 - Bed inventory with department/status filters and occupancy summary
@@ -35,6 +36,15 @@ If `exec-maven-plugin` is not configured, use:
 mvn clean package
 java -cp target/classes:target/dependency/* com.codered.app.CodeRedApp
 ```
+
+## Tests
+```bash
+mvn test
+```
+The suite runs triage ordering, bed allocation and release, admission/discharge guards, a full console session against an in-memory connection, and the grayscale theme rules. It does not need a MySQL server.
+
+## CSV export
+Menu option 9 writes an analytics summary to `reports/codered_summary.csv` by default (any path can be typed instead). The `reports/` folder is git-ignored so exports never show up as changes.
 
 ## Database requirement
 The project uses MySQL Connector/J 8.4.0 with JDBC and defaults to `jdbc:mysql://localhost:3306/codered_db` as the `root` user. The password is not stored in the repository. Set `DB_PASSWORD` or create the ignored local file `config/db.properties`:
