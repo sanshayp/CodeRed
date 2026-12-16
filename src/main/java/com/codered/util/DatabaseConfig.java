@@ -8,7 +8,7 @@ import java.util.Properties;
 
 public final class DatabaseConfig {
     private static final String DEFAULT_URL =
-            "jdbc:mysql://localhost:3306/codered_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC";
+            "jdbc:mysql://localhost:3306/mydb?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC";
     private static final Properties PROPERTIES = load();
 
     private DatabaseConfig() {

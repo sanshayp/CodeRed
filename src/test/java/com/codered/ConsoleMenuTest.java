@@ -32,16 +32,20 @@ class ConsoleMenuTest {
                 "2",
                 "5", "1", "1", "1", "y",
                 "3", "2",
-                "3", "3", "D-101",
+                "3", "3", "1", "D-101",
                 "3", "1",
                 "4", "2",
                 "4", "4", "Emergency",
+                "4", "5", "2", "Emergency",
                 "4", "0",
                 "7",
                 "8",
                 "6", "1", "y",
+                "11", "1", "P-1", "0",
+                "12",
+                "find Ava",
                 "9", csvPath.toString(),
-                "1", "2", "Ava", "4", "P-1", "3", "1", "0", "0",
+                "1", "2", "2", "Ava", "0", "4", "P-1", "3", "1", "0", "0",
                 "0", "");
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         PrintStream previousOutput = System.out;
@@ -67,6 +71,10 @@ class ConsoleMenuTest {
         assertTrue(console.contains("ADMISSION / DISCHARGE AUDIT"));
         assertTrue(console.contains("CSV exported"));
         assertTrue(console.contains("PATIENT DETAILS"));
+        assertTrue(console.contains("PATIENT HISTORY REPORT"));
+        assertTrue(console.contains("ADMISSION & DISCHARGE HISTORY"));
+        assertTrue(console.contains("EMERGENCY SUMMARY"));
+        assertTrue(console.contains("OPERATIONAL OVERVIEW"));
         assertFalse(console.contains("[ERROR]"));
         assertTrue(Files.readString(csvPath).contains("total_patients,1"));
         assertFalse(service.getPatients().get(0).isAdmitted());

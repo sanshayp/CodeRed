@@ -24,8 +24,9 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 public class HospitalService {
     private final DatabaseConnectionManager databaseConnectionManager;
@@ -56,7 +57,7 @@ public class HospitalService {
             }
         }
         for (Patient patient : patientRepository.findAll()) {
-            if (!patient.isAdmitted() && !hasAdmissionHistory(patient.getPatientId())) {
+            if (!patient.isAdmitted()) {
                 triageManager.enqueuePatient(patient);
             }
         }
@@ -137,28 +138,26 @@ public class HospitalService {
     }
 
     public List<Patient> getTriageQueue() {
-        // The snapshot already comes back in TRIAGE_ORDER, the filters keep that order.
-        return triageManager.getQueueSnapshot().stream()
+        Set<String> previouslyAdmitted = getAllAdmissions().stream()
+                .map(Admission::getPatientId)
+                .collect(Collectors.toSet());
+        return getPatients().stream()
                 .filter(patient -> !patient.isAdmitted())
-                .filter(patient -> !hasAdmissionHistory(patient.getPatientId()))
+                .filter(patient -> !previouslyAdmitted.contains(patient.getPatientId()))
+                .sorted(java.util.Comparator
+                        .comparingInt((Patient patient) -> patient.getEmergencyLevel().getPriorityRank())
+                        .thenComparingLong(Patient::getArrivalTimeMillis)
+                        .thenComparingLong(Patient::getArrivalSequence))
                 .toList();
     }
 
-    public boolean hasAdmissionHistory(String patientId) {
-        return admissionRepository.findAll().stream()
-                .anyMatch(admission -> admission.getPatientId().equals(patientId));
-    }
-
-    /**
-     * Every admission recorded for one patient, oldest first, whether it is still
-     * active or already discharged.
-     */
-    public List<Admission> getAdmissionsFor(String patientId) {
-        return admissionRepository.findAll().stream()
-                .filter(admission -> admission.getPatientId().equals(patientId))
-                .sorted(Comparator.comparing(Admission::getAdmittedAt)
-                        .thenComparing(Admission::getAdmissionId))
-                .toList();
+    public Patient nextTriagePatient() {
+        Patient patient = triageManager.pollNextPatient();
+        if (patient == null) {
+            return null;
+        }
+        patient.setAdmitted(false);
+        return patient;
     }
 
     public Doctor assignAvailableDoctor() {
@@ -206,7 +205,6 @@ public class HospitalService {
             patient.setDoctorId(doctorId);
             patient.setAdmitted(true);
             patientRepository.update(patient);
-            triageManager.removePatient(patient);
 
             String admissionId = "ADM-" + nextNumericId(
                     admissionRepository.findAll().stream().map(Admission::getAdmissionId).toList(), "ADM-");
@@ -246,6 +244,8 @@ public class HospitalService {
             Bed bed = bedManager.findBedById(activeAdmission.getBedId());
             if (bed != null) {
                 bedManager.releaseBed(activeAdmission.getBedId());
+                bed.setStatus(BedStatus.AVAILABLE);
+                bed.setPatientId(null);
                 bedRepository.update(bed);
             }
 
@@ -268,6 +268,16 @@ public class HospitalService {
                 .toList();
     }
 
+    public List<Admission> getAllAdmissions() {
+        return admissionRepository.findAll();
+    }
+
+    /** True once the patient has any admission record, active or discharged. */
+    public boolean hasAdmissionHistory(String patientId) {
+        return getAllAdmissions().stream()
+                .anyMatch(admission -> admission.getPatientId().equals(patientId));
+    }
+
     public List<AuditLogEntry> getAuditLog() {
         return auditLogRepository.findAll();
     }
@@ -286,6 +296,10 @@ public class HospitalService {
 
     public void close() {
         databaseConnectionManager.close();
+    }
+
+    public boolean isDatabaseConnected() {
+        return databaseConnectionManager.isConnected();
     }
 
     private int nextNumericId(List<String> existingIds, String prefix) {

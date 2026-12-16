@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -95,12 +96,13 @@ public class HospitalAnalytics {
                 .filter(patient -> patient.getEmergencyLevel() == EmergencyLevel.NORMAL)
                 .count();
 
-        Set<String> admittedOrDischargedPatientIds = admissions.stream()
+        Set<String> activelyAdmittedPatientIds = admissions.stream()
+                .filter(Admission::isActive)
                 .map(Admission::getPatientId)
                 .collect(Collectors.toSet());
         Instant now = Instant.now();
         double averageWaitingMinutes = patients.stream()
-                .filter(patient -> !admittedOrDischargedPatientIds.contains(patient.getPatientId()))
+                .filter(patient -> !patient.isAdmitted() && !activelyAdmittedPatientIds.contains(patient.getPatientId()))
                 .mapToLong(patient -> Math.max(0,
                         Duration.between(Instant.ofEpochMilli(patient.getArrivalTimeMillis()), now).toMinutes()))
                 .average()
@@ -148,5 +150,10 @@ public class HospitalAnalytics {
         );
 
         Files.writeString(outputPath, content);
+    }
+
+    public static Map<String, Long> patientCountsBySeverity(List<Patient> patients) {
+        return patients.stream()
+                .collect(Collectors.groupingBy(patient -> patient.getEmergencyLevel().name(), Collectors.counting()));
     }
 }
