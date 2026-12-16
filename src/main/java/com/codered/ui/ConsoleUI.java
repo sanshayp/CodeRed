@@ -7,9 +7,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Scanner;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class ConsoleUI {
     private static final String RESET = "\u001B[0m";
+    private static final Pattern ANSI_PATTERN = Pattern.compile("\u001B\\[[0-9;]*m");
     private static final String BG_CHARCOAL = "\u001B[48;2;17;24;39m";
     private static final String CYAN = "\u001B[38;2;34;211;238m";
     private static final String CYAN_BOLD = "\u001B[1;38;2;34;211;238m";
@@ -387,10 +390,41 @@ public class ConsoleUI {
         if (visibleLength(text) <= width) {
             return text;
         }
-        if (width <= 3) {
-            return text.substring(0, width);
+
+        // Never slice a string that still contains escape codes: cutting inside
+        // an ANSI sequence leaves a half-written code that the terminal renders
+        // as garbage and that breaks column alignment in the following cells.
+        String plain = stripAnsi(text);
+        String clipped = width <= 3
+                ? plain.substring(0, Math.min(width, plain.length()))
+                : plain.substring(0, Math.min(width - 3, plain.length())) + "...";
+
+        String styles = leadingAnsiCodes(text);
+        return styles.isEmpty() ? clipped : styles + clipped + RESET;
+    }
+
+    /** Strip complete ANSI escape sequences so lengths and slicing use visible text only. */
+    private String stripAnsi(String value) {
+        return ANSI_PATTERN.matcher(value).replaceAll("");
+    }
+
+    /** Preserve the style applied to a cell when its text is truncated. */
+    private String leadingAnsiCodes(String value) {
+        if (!ansiEnabled) {
+            return "";
         }
-        return text.substring(0, width - 3) + "...";
+        StringBuilder codes = new StringBuilder();
+        int index = 0;
+        while (index < value.length() && value.charAt(index) == '\u001B') {
+            Matcher matcher = ANSI_PATTERN.matcher(value);
+            matcher.region(index, value.length());
+            if (!matcher.lookingAt()) {
+                break;
+            }
+            codes.append(matcher.group());
+            index = matcher.end();
+        }
+        return codes.toString();
     }
 
     private String pad(String value, int width) {
