@@ -118,6 +118,12 @@ public class PatientRepository {
         }
     }
 
+    public long countByPriority(EmergencyLevel emergencyLevel) {
+        return findAll().stream()
+                .filter(patient -> patient.getEmergencyLevel() == emergencyLevel)
+                .count();
+    }
+
     private Patient mapRow(ResultSet resultSet) throws SQLException {
         Patient patient = new Patient(
                 resultSet.getString("patient_id"),

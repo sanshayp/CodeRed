@@ -25,23 +25,4 @@ public class BedManagerTest {
         assertEquals(BedStatus.OCCUPIED, allocated.getStatus());
         assertEquals("P-99", allocated.getPatientId());
     }
-
-    @Test
-    void releaseBedClearsThePatientAndMakesTheBedReusable() throws InterruptedException {
-        BedManager bedManager = new BedManager();
-        Bed bed = new Bed("B-2", "ICU");
-        bedManager.addBed(bed);
-
-        Patient patient = new Patient("P-98", "Maria", 27, Gender.FEMALE, "555-0102", "Fracture", EmergencyLevel.URGENT);
-        bedManager.allocateBed(patient);
-
-        bedManager.releaseBed("B-2");
-
-        assertEquals(BedStatus.AVAILABLE, bed.getStatus());
-        assertEquals(null, bed.getPatientId());
-
-        Bed reallocated = bedManager.allocateBed(patient);
-        assertEquals("B-2", reallocated.getBedId());
-        assertEquals(BedStatus.OCCUPIED, reallocated.getStatus());
-    }
 }

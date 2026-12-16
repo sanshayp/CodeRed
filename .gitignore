@@ -2,16 +2,8 @@
 .idea/
 *.iml
 
-# Maven build output
-/target/
-
 # Local database credentials
 /config/db.properties
-/.env
 
-# Local/editor and log files
-.DS_Store
-*.log
-
-# CSV exports written by the analytics menu
-/reports/
+# Build output
+/target/
