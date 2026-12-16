@@ -25,6 +25,8 @@ import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 public class HospitalService {
     private final DatabaseConnectionManager databaseConnectionManager;
@@ -136,8 +138,12 @@ public class HospitalService {
     }
 
     public List<Patient> getTriageQueue() {
+        Set<String> previouslyAdmitted = getAllAdmissions().stream()
+                .map(Admission::getPatientId)
+                .collect(Collectors.toSet());
         return getPatients().stream()
                 .filter(patient -> !patient.isAdmitted())
+                .filter(patient -> !previouslyAdmitted.contains(patient.getPatientId()))
                 .sorted(java.util.Comparator
                         .comparingInt((Patient patient) -> patient.getEmergencyLevel().getPriorityRank())
                         .thenComparingLong(Patient::getArrivalTimeMillis)
@@ -264,6 +270,12 @@ public class HospitalService {
 
     public List<Admission> getAllAdmissions() {
         return admissionRepository.findAll();
+    }
+
+    /** True once the patient has any admission record, active or discharged. */
+    public boolean hasAdmissionHistory(String patientId) {
+        return getAllAdmissions().stream()
+                .anyMatch(admission -> admission.getPatientId().equals(patientId));
     }
 
     public List<AuditLogEntry> getAuditLog() {

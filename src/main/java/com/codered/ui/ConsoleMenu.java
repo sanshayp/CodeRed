@@ -128,14 +128,14 @@ public class ConsoleMenu {
     }
 
     private void showDashboard() {
-        List<Patient> patients = hospitalService.getPatients();
         List<Doctor> doctors = hospitalService.getDoctors();
         List<Bed> beds = hospitalService.getBeds();
         List<Admission> activeAdmissions = hospitalService.getActiveAdmissions();
+        List<Patient> waitingPatients = hospitalService.getTriageQueue();
 
-        long waiting = patients.stream().filter(patient -> !patient.isAdmitted()).count();
-        long critical = patients.stream()
-                .filter(patient -> patient.getEmergencyLevel() == EmergencyLevel.CRITICAL && !patient.isAdmitted())
+        long waiting = waitingPatients.size();
+        long critical = waitingPatients.stream()
+                .filter(patient -> patient.getEmergencyLevel() == EmergencyLevel.CRITICAL)
                 .count();
         long occupiedBeds = beds.stream().filter(bed -> bed.getStatus() == BedStatus.OCCUPIED).count();
         long availableBeds = beds.stream().filter(Bed::isAvailable).count();
@@ -330,19 +330,24 @@ public class ConsoleMenu {
                     yield patients.stream().filter(p -> p.getEmergencyLevel() == level).toList();
                 }
                 case 6 -> {
-                    long waitingCount = patients.stream().filter(p -> !p.isAdmitted()).count();
-                    long admittedCount = patients.size() - waitingCount;
+                    long waitingCount = patients.stream().filter(p -> "WAITING".equals(patientStatus(p))).count();
+                    long admittedCount = patients.stream().filter(Patient::isAdmitted).count();
+                    long dischargedCount = patients.stream().filter(p -> "DISCHARGED".equals(patientStatus(p))).count();
                     ui.menu("SELECT CARE STATUS", List.of(
                             "1. WAITING (" + waitingCount + ")",
                             "2. ADMITTED (" + admittedCount + ")",
+                            "3. DISCHARGED (" + dischargedCount + ")",
                             "0. Back"
                     ));
-                    int status = ui.integer("Care status [0-2]: ", 0, 2);
+                    int status = ui.integer("Care status [0-3]: ", 0, 3);
                     if (status == 0) {
                         yield null;
                     }
-                    boolean admitted = status == 2;
-                    yield patients.stream().filter(p -> p.isAdmitted() == admitted).toList();
+                    yield patients.stream().filter(p -> switch (status) {
+                        case 1 -> "WAITING".equals(patientStatus(p));
+                        case 2 -> p.isAdmitted();
+                        default -> "DISCHARGED".equals(patientStatus(p));
+                    }).toList();
                 }
                 case 7 -> {
                     ui.table("AVAILABLE PATIENTS", List.of("#", "Patient ID", "Name", "Contact", "Symptoms"),
@@ -394,8 +399,8 @@ public class ConsoleMenu {
         List<Patient> patients = hospitalService.getPatients();
         ui.menu("SEVERITY FILTER", List.of("0. All severities", "1. Critical", "2. Urgent", "3. Normal"));
         int severityChoice = ui.integer("Severity: ", 0, 3);
-        ui.menu("CARE STATUS FILTER", List.of("0. All patients", "1. Waiting", "2. Admitted"));
-        int statusChoice = ui.integer("Care status: ", 0, 2);
+        ui.menu("CARE STATUS FILTER", List.of("0. All patients", "1. Waiting", "2. Admitted", "3. Discharged"));
+        int statusChoice = ui.integer("Care status: ", 0, 3);
 
         EmergencyLevel severity = switch (severityChoice) {
             case 1 -> EmergencyLevel.CRITICAL;
@@ -405,9 +410,11 @@ public class ConsoleMenu {
         };
         Predicate<Patient> filter = patient -> severity == null || patient.getEmergencyLevel() == severity;
         if (statusChoice == 1) {
-            filter = filter.and(patient -> !patient.isAdmitted());
+            filter = filter.and(patient -> "WAITING".equals(patientStatus(patient)));
         } else if (statusChoice == 2) {
             filter = filter.and(Patient::isAdmitted);
+        } else if (statusChoice == 3) {
+            filter = filter.and(patient -> "DISCHARGED".equals(patientStatus(patient)));
         }
         showPatients(patients.stream().filter(filter).toList());
     }
@@ -425,9 +432,9 @@ public class ConsoleMenu {
                         Integer.toString(patient.getAge()),
                         patient.getGender().name(),
                         ui.severity(patient.getEmergencyLevel()),
-                        patient.isAdmitted() ? "ADMITTED" : "WAITING",
+                        patientStatus(patient),
                         safe(patient.getDoctorId()),
-                        patient.isAdmitted() ? "-" : waitingTime(patient)
+                        "WAITING".equals(patientStatus(patient)) ? waitingTime(patient) : "-"
                 ))
                 .toList();
         ui.table("PATIENT RECORDS", List.of(
@@ -451,10 +458,10 @@ public class ConsoleMenu {
                 List.of("Contact", safe(patient.getContact())),
                 List.of("Symptoms", safe(patient.getSymptoms())),
                 List.of("Severity", ui.severity(patient.getEmergencyLevel())),
-                List.of("Status", patient.isAdmitted() ? "ADMITTED" : "WAITING"),
+                List.of("Status", patientStatus(patient)),
                 List.of("Assigned doctor", safe(patient.getDoctorId())),
                 List.of("Arrival", Instant.ofEpochMilli(patient.getArrivalTimeMillis()).toString()),
-                List.of("Waiting time", patient.isAdmitted() ? "-" : waitingTime(patient))
+                List.of("Waiting time", "WAITING".equals(patientStatus(patient)) ? waitingTime(patient) : "-")
         ));
         List<Admission> admissions = hospitalService.getActiveAdmissions().stream()
                 .filter(admission -> admission.getPatientId().equals(patient.getPatientId()))
@@ -966,7 +973,7 @@ public class ConsoleMenu {
                                 p.getPatientId(),
                                 p.getName(),
                                 ui.severity(p.getEmergencyLevel()),
-                                p.isAdmitted() ? "ADMITTED" : "WAITING"
+                                patientStatus(p)
                         ))
                         .toList());
                 int pick = ui.integer("Select patient number (0 to cancel): ", 0, matches.size());
@@ -987,7 +994,7 @@ public class ConsoleMenu {
                 List.of("Name", patient.getName()),
                 List.of("Age / Gender", patient.getAge() + " / " + patient.getGender()),
                 List.of("Severity", ui.severity(patient.getEmergencyLevel())),
-                List.of("Current Status", patient.isAdmitted() ? "ADMITTED" : "WAITING"),
+                List.of("Current Status", patientStatus(patient)),
                 List.of("Symptoms", safe(patient.getSymptoms()))
         ));
 
@@ -1046,12 +1053,13 @@ public class ConsoleMenu {
         List<Bed> beds = hospitalService.getBeds();
         List<Doctor> doctors = hospitalService.getDoctors();
 
-        long waiting = patients.stream().filter(p -> !p.isAdmitted()).count();
+        List<Patient> waitingPatients = hospitalService.getTriageQueue();
+        long waiting = waitingPatients.size();
         long criticalTotal = patients.stream().filter(p -> p.getEmergencyLevel() == EmergencyLevel.CRITICAL).count();
         long urgentTotal = patients.stream().filter(p -> p.getEmergencyLevel() == EmergencyLevel.URGENT).count();
         long normalTotal = patients.stream().filter(p -> p.getEmergencyLevel() == EmergencyLevel.NORMAL).count();
-        long criticalWaiting = patients.stream()
-                .filter(p -> !p.isAdmitted() && p.getEmergencyLevel() == EmergencyLevel.CRITICAL)
+        long criticalWaiting = waitingPatients.stream()
+                .filter(p -> p.getEmergencyLevel() == EmergencyLevel.CRITICAL)
                 .count();
 
         long bedsAvailable = beds.stream().filter(Bed::isAvailable).count();
@@ -1153,6 +1161,14 @@ public class ConsoleMenu {
         return hours == 0 ? remainingMinutes + "m" : hours + "h " + remainingMinutes + "m";
     }
 
+    /** Care status: an admitted patient wins, otherwise history marks a discharge. */
+    private String patientStatus(Patient patient) {
+        if (patient.isAdmitted()) {
+            return "ADMITTED";
+        }
+        return hospitalService.hasAdmissionHistory(patient.getPatientId()) ? "DISCHARGED" : "WAITING";
+    }
+
     private String safe(String value) {
         return value == null || value.isBlank() ? "-" : value;
     }
@@ -1164,7 +1180,7 @@ public class ConsoleMenu {
         List<List<String>> rows = new ArrayList<>();
         for (int index = 0; index < patients.size(); index++) {
             Patient patient = patients.get(index);
-            String status = patient.isAdmitted() ? "ADMITTED" : "WAITING";
+            String status = patientStatus(patient);
             rows.add(nameFirst
                     ? List.of(Integer.toString(index + 1), patient.getName(), patient.getPatientId(), status)
                     : List.of(Integer.toString(index + 1), patient.getPatientId(), patient.getName(), status));
