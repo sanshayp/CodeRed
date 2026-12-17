@@ -4,24 +4,33 @@ import com.codered.analytics.HospitalAnalytics;
 import com.codered.enums.BedStatus;
 import com.codered.enums.EmergencyLevel;
 import com.codered.enums.Gender;
+import com.codered.enums.SlaState;
 import com.codered.model.Admission;
 import com.codered.model.AuditLogEntry;
 import com.codered.model.Bed;
 import com.codered.model.Doctor;
+import com.codered.model.MedicalRecord;
 import com.codered.model.Patient;
+import com.codered.model.TriageRecord;
+import com.codered.model.VitalSignRecord;
 import com.codered.service.HospitalService;
+import com.codered.service.WaitTimeSlaMonitor;
+import com.codered.util.SlaConfig;
 
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Scanner;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -60,8 +69,11 @@ public class ConsoleMenu {
                         case 7 -> showAnalytics();
                         case 8 -> showAuditLog();
                         case 9 -> exportReport();
+                        case 10 -> recordClinicalEncounterFlow();
                         case 11 -> patientHistoryFlow();
                         case 12 -> showEmergencySummary();
+                        case 13 -> recordVitalsFlow();
+                        case 14 -> reassessTriageFlow();
                         case 0 -> {
                             ui.footer("CodeRed session closed.");
                             return;
@@ -85,7 +97,7 @@ public class ConsoleMenu {
 
     private int readMainCommand() throws InterruptedException {
         while (true) {
-            String input = ui.prompt("Command [0-9, 11, 12] (or type 'admit', 'find <name>'): ");
+            String input = ui.prompt("Command [0-14] (or type 'admit', 'find <name>'): ");
             if (input == null) {
                 throw new ConsoleUI.InputClosedException();
             }
@@ -117,13 +129,13 @@ public class ConsoleMenu {
             }
             try {
                 int value = Integer.parseInt(input);
-                if ((value >= 0 && value <= 9) || value == 11 || value == 12) {
+                if (value >= 0 && value <= 14) {
                     return value;
                 }
             } catch (NumberFormatException ignored) {
                 // Validation feedback is provided below.
             }
-            ui.warning("Enter a whole number from 0 to 9 (or 11, 12), 'admit', or 'find <name>'.");
+            ui.warning("Enter a whole number from 0 to 9 (or 10-14), 'admit', or 'find <name>'.");
         }
     }
 
@@ -131,16 +143,16 @@ public class ConsoleMenu {
         List<Doctor> doctors = hospitalService.getDoctors();
         List<Bed> beds = hospitalService.getBeds();
         List<Admission> activeAdmissions = hospitalService.getActiveAdmissions();
-        List<Patient> waitingPatients = hospitalService.getTriageQueue();
+        WaitTimeSlaMonitor.SlaSummary slaSummary = hospitalService.getSlaSummary();
 
-        long waiting = waitingPatients.size();
-        long critical = waitingPatients.stream()
-                .filter(patient -> patient.getEmergencyLevel() == EmergencyLevel.CRITICAL)
-                .count();
+        long waiting = slaSummary.waitingCount();
+        long critical = slaSummary.criticalWaitingCount();
         long occupiedBeds = beds.stream().filter(bed -> bed.getStatus() == BedStatus.OCCUPIED).count();
         long availableBeds = beds.stream().filter(Bed::isAvailable).count();
         double bedOccupiedPct = beds.isEmpty() ? 0.0 : (occupiedBeds * 100.0) / beds.size();
-        long busyDoctors = doctors.stream().filter(doctor -> !doctor.isAvailable()).count();
+        long busyDoctors = doctors.stream()
+                .filter(doctor -> !doctor.isOnDuty() || !doctor.isAvailable() || doctor.getActivePatientCount() > 0)
+                .count();
         long availableDoctors = doctors.size() - busyDoctors;
         double doctorBusyPct = doctors.isEmpty() ? 0.0 : (busyDoctors * 100.0) / doctors.size();
 
@@ -183,6 +195,25 @@ public class ConsoleMenu {
         ));
 
         System.out.println();
+        ui.info("  SLA MONITOR: Waiting: " + waiting
+                + " | Approaching: " + slaSummary.approachingCount()
+                + " | Breached: " + slaSummary.breachedCount()
+                + " | Critical Waiting: " + critical);
+        if (slaSummary.mostOverdue() != null) {
+            WaitTimeSlaMonitor.PatientSlaStatus overdue = slaSummary.mostOverdue();
+            ui.info("  Most Overdue: " + overdue.patient().getPatientId() + " " + overdue.patient().getName()
+                    + " (" + WaitTimeSlaMonitor.formatDuration(overdue.elapsed())
+                    + " / " + WaitTimeSlaMonitor.formatDuration(overdue.threshold())
+                    + " SLA - " + overdue.state().name() + ")");
+        }
+        if (slaSummary.breachedCount() > 0) {
+            ui.alert("SLA BREACHED: " + slaSummary.breachedCount()
+                    + " waiting patient(s) exceeded wait-time SLA — review Priority Queue [2]");
+        }
+        if (slaSummary.approachingCount() > 0) {
+            ui.alert("SLA APPROACHING: " + slaSummary.approachingCount()
+                    + " waiting patient(s) at >=80% of wait-time SLA");
+        }
         if (availableBeds == 0 && critical > 0) {
             ui.alert("BOTTLENECK: " + critical + " critical waiting & 0 beds free — Discharge [6] to free bed");
         } else if (availableBeds == 0 && waiting > 0) {
@@ -476,70 +507,383 @@ public class ConsoleMenu {
     }
 
     private void showTriageQueue() {
-        ui.header("TRIAGE QUEUE", "Highest acuity first; equal severity ordered by arrival");
-        List<Patient> waiting = hospitalService.getTriageQueue().stream()
-                .filter(patient -> !patient.isAdmitted())
-                .sorted(Comparator.comparingInt((Patient patient) -> patient.getEmergencyLevel().getPriorityRank())
-                        .thenComparingLong(Patient::getArrivalTimeMillis)
-                        .thenComparingLong(Patient::getArrivalSequence))
-                .toList();
+        ui.header("TRIAGE QUEUE", "Clinical acuity first; SLA status & arrival order within same severity");
+        List<WaitTimeSlaMonitor.PatientSlaStatus> waiting = hospitalService.getWaitingSlaStatuses();
         if (waiting.isEmpty()) {
             showEmpty("The triage queue is clear. No patients are waiting.");
             return;
         }
-        if (waiting.stream().anyMatch(patient -> patient.getEmergencyLevel() == EmergencyLevel.CRITICAL)) {
+        if (waiting.stream().anyMatch(s -> s.patient().getEmergencyLevel() == EmergencyLevel.CRITICAL)) {
             ui.warning("CRITICAL CASES IN QUEUE - prioritize immediate assessment.");
         }
-        ui.table("WAITING PATIENTS", List.of("Priority", "Patient ID", "Name", "Severity", "Waiting"), waiting.stream()
-                .map(patient -> List.of(
-                        Integer.toString(patient.getEmergencyLevel().getPriorityRank()),
-                        patient.getPatientId(),
-                        patient.getName(),
-                        ui.severity(patient.getEmergencyLevel()),
-                        waitingTime(patient)
+        long breached = waiting.stream().filter(s -> s.state() == SlaState.BREACHED).count();
+        long approaching = waiting.stream().filter(s -> s.state() == SlaState.APPROACHING).count();
+        if (breached > 0) {
+            ui.alert("SLA BREACHED: " + breached + " waiting patient(s) exceeded applicable SLA threshold.");
+        }
+        if (approaching > 0) {
+            ui.alert("SLA APPROACHING: " + approaching + " waiting patient(s) at >=80% of SLA threshold.");
+        }
+        ui.table("WAITING PATIENTS", List.of("Patient ID", "Name", "Severity", "Wait", "SLA", "State"), waiting.stream()
+                .map(s -> List.of(
+                        s.patient().getPatientId(),
+                        s.patient().getName(),
+                        s.patient().getEmergencyLevel().name(),
+                        WaitTimeSlaMonitor.formatDuration(s.elapsed()),
+                        WaitTimeSlaMonitor.formatDuration(s.threshold()),
+                        ui.slaState(s.state())
                 ))
                 .toList());
+        SlaConfig cfg = hospitalService.getSlaConfig();
+        ui.footer("Demo SLA targets: CRITICAL " + cfg.getThresholdMinutes(EmergencyLevel.CRITICAL)
+                + "m | URGENT " + cfg.getThresholdMinutes(EmergencyLevel.URGENT)
+                + "m | NORMAL " + cfg.getThresholdMinutes(EmergencyLevel.NORMAL) + "m");
     }
 
     private void doctorDirectory() {
         List<Doctor> doctors = hospitalService.getDoctors();
-        ui.header("DOCTOR DIRECTORY", "Availability and active patient workload");
+        ui.header("DOCTOR DIRECTORY", "Availability, capacity, allocation, and active patient workload");
         if (doctors.isEmpty()) {
             showEmpty("No doctor records are available.");
             return;
         }
         ui.menu("VIEW / FILTER", List.of(
-                "0. All doctors",
-                "1. Available doctors",
-                "2. Busy doctors",
-                "3. Search doctors"
+                "0. All doctors (capacity & workload)",
+                "1. On-duty / available doctors",
+                "2. Busy / assigned doctors",
+                "3. Search doctors",
+                "4. Off-duty doctors",
+                "5. View doctor workload & assigned patients",
+                "6. Allocate doctor to patient (recommended)",
+                "7. Release doctor allocation",
+                "8. Set doctor on-duty / off-duty status",
+                "9. Reassign patient's doctor"
         ));
-        int choice = ui.integer("Select an option: ", 0, 3);
-        if (choice == 3) {
-            doctors = searchDoctors(doctors);
-            if (doctors == null) {
+        int choice = ui.integer("Select an option: ", 0, 9);
+        switch (choice) {
+            case 5 -> {
+                viewDoctorWorkloadFlow(doctors);
                 return;
             }
-        } else if (choice == 1) {
-            doctors = doctors.stream().filter(Doctor::isAvailable).toList();
-        } else if (choice == 2) {
-            doctors = doctors.stream().filter(doctor -> !doctor.isAvailable()).toList();
+            case 6 -> {
+                allocateDoctorFlow();
+                return;
+            }
+            case 7 -> {
+                releaseDoctorAllocationFlow();
+                return;
+            }
+            case 8 -> {
+                toggleDoctorDutyFlow(doctors);
+                return;
+            }
+            case 9 -> {
+                reassignDoctorFlow();
+                return;
+            }
+            case 3 -> {
+                doctors = searchDoctors(doctors);
+                if (doctors == null) {
+                    return;
+                }
+            }
+            case 1 -> doctors = doctors.stream()
+                    .filter(doctor -> doctor.isOnDuty() && doctor.getRemainingCapacity() > 0 && doctor.isAvailable())
+                    .toList();
+            case 2 -> doctors = doctors.stream()
+                    .filter(doctor -> !doctor.isAvailable() || doctor.getActivePatientCount() > 0)
+                    .toList();
+            case 4 -> doctors = doctors.stream()
+                    .filter(doctor -> !doctor.isOnDuty())
+                    .toList();
+            default -> {
+                // 0: All doctors
+            }
         }
         if (doctors.isEmpty()) {
             showEmpty("No doctors match that view.");
             return;
         }
-        Map<String, Long> workload = hospitalService.getActiveAdmissions().stream()
-                .collect(Collectors.groupingBy(Admission::getDoctorId, Collectors.counting()));
-        ui.table("DOCTORS", List.of("Doctor ID", "Name", "Specialization", "Availability", "Active cases"), doctors.stream()
+        ui.table("DOCTORS", List.of("Doctor ID", "Name", "Specialization", "Status", "Active cases"), doctors.stream()
                 .map(doctor -> List.of(
                         doctor.getDoctorId(),
                         doctor.getName(),
                         doctor.getSpecialization(),
-                        ui.availability(doctor.isAvailable()),
-                        Long.toString(workload.getOrDefault(doctor.getDoctorId(), 0L))
+                        formatDoctorStatus(doctor),
+                        doctor.getActivePatientCount() + "/" + doctor.getMaxCapacity()
+                                + " (" + doctor.getRemainingCapacity() + " free)"
                 ))
                 .toList());
+    }
+
+    private String formatDoctorStatus(Doctor doctor) {
+        if (!doctor.isOnDuty()) {
+            return "OFF-DUTY";
+        }
+        if (doctor.getRemainingCapacity() <= 0) {
+            return "FULL";
+        }
+        return ui.availability(doctor.isAvailable());
+    }
+
+    private void viewDoctorWorkloadFlow(List<Doctor> doctors) {
+        ui.table("DOCTORS", List.of("#", "Doctor ID", "Name", "Specialization", "Active cases"), doctors.stream()
+                .map(d -> List.of(
+                        Integer.toString(doctors.indexOf(d) + 1),
+                        d.getDoctorId(),
+                        d.getName(),
+                        d.getSpecialization(),
+                        d.getActivePatientCount() + "/" + d.getMaxCapacity()
+                ))
+                .toList());
+        String selection = readSelectionOrQuery("Enter # or Doctor ID (0 to cancel): ",
+                doctors.stream().map(Doctor::getDoctorId).toList());
+        if (selection == null) {
+            return;
+        }
+        Doctor selected = doctors.stream()
+                .filter(d -> d.getDoctorId().equalsIgnoreCase(selection))
+                .findFirst()
+                .orElse(null);
+        if (selected == null) {
+            ui.error("No doctor found with ID " + selection + ".");
+            return;
+        }
+
+        ui.detailBlock("DOCTOR WORKLOAD SUMMARY", List.of(
+                new String[]{"Doctor", selected.getDoctorId() + " - " + selected.getName()},
+                new String[]{"Specialization", selected.getSpecialization()},
+                new String[]{"Duty Status", selected.isOnDuty() ? "ON-DUTY" : "OFF-DUTY"},
+                new String[]{"Capacity", selected.getActivePatientCount() + " active / "
+                        + selected.getMaxCapacity() + " max (" + selected.getRemainingCapacity() + " remaining)"}
+        ));
+
+        List<Patient> assigned = hospitalService.getPatientsAssignedToDoctor(selected.getDoctorId());
+        if (assigned.isEmpty()) {
+            showEmpty("No patients are currently assigned to " + selected.getDoctorId() + ".");
+            return;
+        }
+        ui.table("ASSIGNED PATIENTS", List.of("Patient ID", "Name", "Severity", "Status", "Symptoms"), assigned.stream()
+                .map(p -> List.of(
+                        p.getPatientId(),
+                        p.getName(),
+                        ui.severity(p.getEmergencyLevel()),
+                        p.isAdmitted() ? "ADMITTED" : "ALLOCATED",
+                        safe(p.getSymptoms())
+                ))
+                .toList());
+    }
+
+    private void allocateDoctorFlow() {
+        List<Patient> eligiblePatients = hospitalService.getPatients().stream()
+                .filter(p -> !p.isAdmitted() && (p.getDoctorId() == null || p.getDoctorId().isBlank()))
+                .toList();
+        if (eligiblePatients.isEmpty()) {
+            showEmpty("No unallocated waiting patients are available for doctor assignment.");
+            return;
+        }
+
+        ui.table("UNALLOCATED PATIENTS", List.of("#", "Patient ID", "Name", "Severity", "Symptoms"),
+                eligiblePatients.stream()
+                        .map(p -> List.of(
+                                Integer.toString(eligiblePatients.indexOf(p) + 1),
+                                p.getPatientId(),
+                                p.getName(),
+                                ui.severity(p.getEmergencyLevel()),
+                                safe(p.getSymptoms())
+                        ))
+                        .toList());
+        String selection = readSelectionOrQuery("Enter # or Patient ID (0 to cancel): ",
+                eligiblePatients.stream().map(Patient::getPatientId).toList());
+        if (selection == null) {
+            return;
+        }
+        Patient patient = eligiblePatients.stream()
+                .filter(p -> p.getPatientId().equalsIgnoreCase(selection))
+                .findFirst()
+                .orElse(null);
+        if (patient == null) {
+            ui.error("No unallocated patient found with ID " + selection + ".");
+            return;
+        }
+
+        Doctor chosen = selectRecommendedDoctor(patient);
+        if (chosen == null) {
+            return;
+        }
+        if (!ui.confirm("Confirm allocation of " + chosen.getDoctorId() + " (" + chosen.getName()
+                + ") to " + patient.getPatientId())) {
+            ui.warning("Doctor allocation cancelled; no assignment was made.");
+            return;
+        }
+
+        Doctor updated = hospitalService.allocateDoctor(patient.getPatientId(), chosen.getDoctorId());
+        ui.success("Allocated " + updated.getDoctorId() + " (" + updated.getName() + ") to "
+                + patient.getPatientId() + ". Workload: " + updated.getActivePatientCount()
+                + "/" + updated.getMaxCapacity() + " (" + updated.getRemainingCapacity() + " remaining).");
+    }
+
+    private void reassignDoctorFlow() {
+        List<Patient> allocated = hospitalService.getPatients().stream()
+                .filter(p -> !p.isAdmitted() && p.getDoctorId() != null && !p.getDoctorId().isBlank())
+                .toList();
+        if (allocated.isEmpty()) {
+            showEmpty("No non-admitted patients currently have a doctor allocation to reassign.");
+            return;
+        }
+        ui.table("ALLOCATED PATIENTS", List.of("#", "Patient ID", "Name", "Current Doctor", "Severity"),
+                allocated.stream()
+                        .map(p -> List.of(
+                                Integer.toString(allocated.indexOf(p) + 1),
+                                p.getPatientId(),
+                                p.getName(),
+                                p.getDoctorId(),
+                                ui.severity(p.getEmergencyLevel())
+                        ))
+                        .toList());
+        int pick = ui.integer("Patient number (0 to cancel): ", 0, allocated.size());
+        if (pick == 0) {
+            return;
+        }
+        Patient patient = allocated.get(pick - 1);
+        String previousDoctorId = patient.getDoctorId();
+
+        Doctor chosen = selectRecommendedDoctor(patient);
+        if (chosen == null) {
+            return;
+        }
+        if (chosen.getDoctorId().equalsIgnoreCase(previousDoctorId)) {
+            ui.warning("Patient " + patient.getPatientId() + " is already assigned to " + previousDoctorId + ".");
+            return;
+        }
+        if (!ui.confirm("Reassign " + patient.getPatientId() + " from " + previousDoctorId
+                + " to " + chosen.getDoctorId() + " (" + chosen.getName() + ")")) {
+            ui.warning("Doctor reassignment cancelled; previous allocation unchanged.");
+            return;
+        }
+
+        Doctor updated = hospitalService.reassignDoctor(patient.getPatientId(), chosen.getDoctorId());
+        ui.success("Reassigned " + patient.getPatientId() + " from " + previousDoctorId + " to "
+                + updated.getDoctorId() + " (" + updated.getName() + "). Workload: "
+                + updated.getActivePatientCount() + "/" + updated.getMaxCapacity()
+                + " (" + updated.getRemainingCapacity() + " remaining).");
+    }
+
+    private Doctor selectRecommendedDoctor(Patient patient) {
+        String inferredSpec = hospitalService.inferRequiredSpecialization(patient);
+        String specInput = ui.optionalText(
+                "Required specialization [" + inferredSpec + "] (Enter to accept, or type specialization/'all'): ");
+        String targetSpec = specInput.isBlank() ? inferredSpec : specInput.trim();
+
+        Optional<HospitalService.DoctorRecommendation> recOpt =
+                hospitalService.recommendDoctor(patient.getPatientId(), targetSpec);
+        if (recOpt.isEmpty()) {
+            ui.warning("No eligible on-duty doctor found for specialization '" + targetSpec
+                    + "' with remaining capacity.");
+            return null;
+        }
+
+        HospitalService.DoctorRecommendation rec = recOpt.get();
+        ui.detailBlock("RECOMMENDED DOCTOR", List.of(
+                new String[]{"Patient", patient.getPatientId() + " - " + patient.getName()},
+                new String[]{"Requirement", rec.requiredSpecialization()},
+                new String[]{"Recommended", rec.doctor().getDoctorId() + " - " + rec.doctor().getName()},
+                new String[]{"Specialization", rec.doctor().getSpecialization()},
+                new String[]{"Workload", rec.activeWorkload() + "/" + rec.doctor().getMaxCapacity()
+                        + " (" + rec.remainingCapacity() + " remaining)"},
+                new String[]{"Rationale", rec.rationale()}
+        ));
+
+        List<Doctor> candidates = rec.eligibleCandidates();
+        ui.table("ELIGIBLE CANDIDATES", List.of("#", "Doctor ID", "Name", "Spec", "Workload"),
+                candidates.stream()
+                        .map(d -> List.of(
+                                Integer.toString(candidates.indexOf(d) + 1),
+                                d.getDoctorId(),
+                                d.getName(),
+                                d.getSpecialization(),
+                                d.getActivePatientCount() + "/" + d.getMaxCapacity()
+                                        + " (" + d.getRemainingCapacity() + " free)"
+                        ))
+                        .toList());
+
+        int pick = ui.integer("Select candidate # (1=recommended, 0 to cancel): ", 0, candidates.size());
+        if (pick == 0) {
+            ui.warning("Doctor allocation cancelled; no assignment was made.");
+            return null;
+        }
+        return candidates.get(pick - 1);
+    }
+
+    private void releaseDoctorAllocationFlow() {
+        List<Patient> allocated = hospitalService.getPatients().stream()
+                .filter(p -> !p.isAdmitted() && p.getDoctorId() != null && !p.getDoctorId().isBlank())
+                .toList();
+        if (allocated.isEmpty()) {
+            showEmpty("No non-admitted patient doctor allocations to release (use Discharge [6] for admitted patients).");
+            return;
+        }
+        ui.table("ACTIVE DOCTOR ALLOCATIONS", List.of("#", "Patient ID", "Name", "Doctor ID", "Severity"),
+                allocated.stream()
+                        .map(p -> List.of(
+                                Integer.toString(allocated.indexOf(p) + 1),
+                                p.getPatientId(),
+                                p.getName(),
+                                p.getDoctorId(),
+                                ui.severity(p.getEmergencyLevel())
+                        ))
+                        .toList());
+        int pick = ui.integer("Allocation number (0 to cancel): ", 0, allocated.size());
+        if (pick == 0) {
+            return;
+        }
+        Patient patient = allocated.get(pick - 1);
+        String prevDoctorId = patient.getDoctorId();
+        if (!ui.confirm("Release doctor allocation (" + prevDoctorId + ") for " + patient.getPatientId())) {
+            ui.warning("Release cancelled; workload unchanged.");
+            return;
+        }
+        hospitalService.releaseDoctorAllocation(patient.getPatientId());
+        ui.success("Released doctor allocation " + prevDoctorId + " from " + patient.getPatientId() + ".");
+    }
+
+    private void toggleDoctorDutyFlow(List<Doctor> doctors) {
+        ui.table("DOCTORS", List.of("#", "Doctor ID", "Name", "Duty Status", "Active cases"),
+                doctors.stream()
+                        .map(d -> List.of(
+                                Integer.toString(doctors.indexOf(d) + 1),
+                                d.getDoctorId(),
+                                d.getName(),
+                                d.isOnDuty() ? "ON-DUTY" : "OFF-DUTY",
+                                d.getActivePatientCount() + "/" + d.getMaxCapacity()
+                        ))
+                        .toList());
+        String selection = readSelectionOrQuery("Enter # or Doctor ID (0 to cancel): ",
+                doctors.stream().map(Doctor::getDoctorId).toList());
+        if (selection == null) {
+            return;
+        }
+        Doctor selected = doctors.stream()
+                .filter(d -> d.getDoctorId().equalsIgnoreCase(selection))
+                .findFirst()
+                .orElse(null);
+        if (selected == null) {
+            ui.error("No doctor found with ID " + selection + ".");
+            return;
+        }
+        ui.menu("DUTY STATUS FOR " + selected.getDoctorId(), List.of(
+                "1. Set ON-DUTY",
+                "2. Set OFF-DUTY",
+                "0. Cancel"
+        ));
+        int statusChoice = ui.integer("Select duty status: ", 0, 2);
+        if (statusChoice == 0) {
+            return;
+        }
+        boolean onDuty = statusChoice == 1;
+        Doctor updated = hospitalService.setDoctorOnDuty(selected.getDoctorId(), onDuty);
+        ui.success("Doctor " + updated.getDoctorId() + " (" + updated.getName() + ") is now "
+                + (updated.isOnDuty() ? "ON-DUTY" : "OFF-DUTY") + ".");
     }
 
     private void bedDirectory() {
@@ -920,6 +1264,139 @@ public class ConsoleMenu {
         };
     }
 
+    private void recordClinicalEncounterFlow() {
+        ui.header("CLINICAL ENCOUNTER", "Record diagnosis, clinical observations, treatment, and instructions");
+        Patient patient = selectPatientForClinicalWorkflow("Select patient for clinical encounter");
+        if (patient == null) {
+            return;
+        }
+
+        String defaultDoctor = patient.getDoctorId() != null ? " [" + patient.getDoctorId() + "]" : "";
+        String staffInput = ui.optionalText("Doctor / Staff ID (optional" + defaultDoctor + "): ");
+        String doctorOrStaffId = staffInput.isBlank() ? patient.getDoctorId() : staffInput;
+
+        String diagnosis = ui.requiredText("Diagnosis: ");
+        String notes = ui.requiredText("Clinical observations & notes: ");
+        String treatment = ui.optionalText("Treatment provided (optional): ");
+        String medications = ui.optionalText("Medications / prescriptions (optional): ");
+        String dischargeInstructions = ui.optionalText("Discharge instructions (optional): ");
+
+        MedicalRecord record = hospitalService.addClinicalEncounter(
+                patient.getPatientId(), doctorOrStaffId, diagnosis, notes,
+                treatment, medications, dischargeInstructions);
+        ui.success("Clinical encounter recorded: " + record.getRecordId()
+                + " for " + patient.getPatientId() + " at " + record.getCreatedAt().format(TIMESTAMP_FORMAT));
+    }
+
+    private void recordVitalsFlow() {
+        ui.header("RECORD VITALS", "Capture a timestamped vital-sign measurement");
+        Patient patient = selectPatientForClinicalWorkflow("Select patient for vitals measurement");
+        if (patient == null) {
+            return;
+        }
+
+        int heartRate = ui.integer("Heart rate (bpm, 20-300): ", 20, 300);
+        int systolicBp = ui.integer("Systolic BP (mmHg, 40-300): ", 40, 300);
+        int diastolicBp;
+        while (true) {
+            diastolicBp = ui.integer("Diastolic BP (mmHg, 20-200): ", 20, 200);
+            if (diastolicBp < systolicBp) {
+                break;
+            }
+            ui.warning("Diastolic BP must be lower than systolic BP (" + systolicBp + ").");
+        }
+        double temperature = ui.doubleValue("Body temperature (C, 25.0-45.0): ", 25.0, 45.0);
+        int oxygenSaturation = ui.integer("Oxygen saturation SpO2 (%, 30-100): ", 30, 100);
+        int respiratoryRate = ui.integer("Respiratory rate (breaths/min, 4-70): ", 4, 70);
+
+        VitalSignRecord vital = hospitalService.recordVitals(
+                patient.getPatientId(), heartRate, systolicBp, diastolicBp,
+                temperature, oxygenSaturation, respiratoryRate);
+        ui.success("Vitals recorded: " + vital.getVitalId() + " for " + patient.getPatientId()
+                + " | HR " + vital.getHeartRate() + ", BP " + vital.getBloodPressureDisplay()
+                + ", SpO2 " + vital.getOxygenSaturation() + "%");
+    }
+
+    private void reassessTriageFlow() {
+        ui.header("TRIAGE RE-ASSESSMENT", "Explicitly confirm a change to patient acuity");
+        Patient patient = selectPatientForClinicalWorkflow("Select patient for triage re-assessment");
+        if (patient == null) {
+            return;
+        }
+
+        ui.detailBlock("CURRENT TRIAGE STATUS", List.of(
+                new String[]{"Patient", patient.getPatientId() + " - " + patient.getName()},
+                new String[]{"Current Severity", patient.getEmergencyLevel().name()},
+                new String[]{"Care Status", patient.isAdmitted() ? "ADMITTED" : "WAITING"},
+                new String[]{"Symptoms", safe(patient.getSymptoms())}
+        ));
+
+        EmergencyLevel newSeverity;
+        while (true) {
+            ui.menu("NEW TRIAGE SEVERITY", List.of(
+                    "1. CRITICAL",
+                    "2. URGENT",
+                    "3. NORMAL",
+                    "0. Cancel"
+            ));
+            int choice = ui.integer("Select new severity: ", 0, 3);
+            if (choice == 0) {
+                ui.warning("Triage reassessment cancelled; severity unchanged.");
+                return;
+            }
+            EmergencyLevel candidate = switch (choice) {
+                case 1 -> EmergencyLevel.CRITICAL;
+                case 2 -> EmergencyLevel.URGENT;
+                default -> EmergencyLevel.NORMAL;
+            };
+            if (candidate == patient.getEmergencyLevel()) {
+                ui.warning("Patient is already at " + candidate + " severity. Choose a different severity or 0 to cancel.");
+                continue;
+            }
+            newSeverity = candidate;
+            break;
+        }
+
+        String reason = ui.requiredText("Reason for reassessment: ");
+        String staffId = ui.optionalText("Staff / Doctor ID (optional): ");
+
+        if (!ui.confirm("Confirm triage change for " + patient.getPatientId()
+                + " (" + patient.getEmergencyLevel() + " -> " + newSeverity + ")")) {
+            ui.warning("Triage reassessment cancelled; severity unchanged.");
+            return;
+        }
+
+        TriageRecord record = hospitalService.reassessTriage(
+                patient.getPatientId(), newSeverity, reason, staffId);
+        ui.success("Triage reassessed (" + record.getTriageRecordId() + "): "
+                + patient.getPatientId() + " updated from " + record.getPreviousSeverity()
+                + " to " + record.getNewSeverity() + ".");
+    }
+
+    private Patient selectPatientForClinicalWorkflow(String title) {
+        List<Patient> patients = hospitalService.getPatients();
+        if (patients.isEmpty()) {
+            showEmpty("No patient records are available.");
+            return null;
+        }
+        showPatientOptionTable(title.toUpperCase(Locale.ROOT), patients, false);
+        while (true) {
+            String selection = readSelectionOrQuery("Enter # or Patient ID (0 to cancel): ",
+                    patients.stream().map(Patient::getPatientId).toList());
+            if (selection == null) {
+                return null;
+            }
+            Patient match = patients.stream()
+                    .filter(p -> p.getPatientId().equalsIgnoreCase(selection))
+                    .findFirst()
+                    .orElse(null);
+            if (match != null) {
+                return match;
+            }
+            ui.error("No patient found with ID " + selection + ".");
+        }
+    }
+
     private void patientHistoryFlow() {
         while (true) {
             ui.header("PATIENT HISTORY", "Admissions, discharges, assigned resources, and audit events");
@@ -988,15 +1465,92 @@ public class ConsoleMenu {
     }
 
     private void showPatientHistory(Patient patient) {
+        LocalDateTime registeredAt = LocalDateTime.ofInstant(
+                Instant.ofEpochMilli(patient.getArrivalTimeMillis()), ZoneId.systemDefault());
+        EmergencyLevel initialSeverity = hospitalService.getInitialTriageSeverity(patient);
+
         ui.header("PATIENT HISTORY REPORT", patient.getPatientId() + " - " + patient.getName());
-        ui.table("PATIENT SUMMARY", List.of("Field", "Value"), List.of(
-                List.of("Patient ID", patient.getPatientId()),
-                List.of("Name", patient.getName()),
-                List.of("Age / Gender", patient.getAge() + " / " + patient.getGender()),
-                List.of("Severity", ui.severity(patient.getEmergencyLevel())),
-                List.of("Current Status", patientStatus(patient)),
-                List.of("Symptoms", safe(patient.getSymptoms()))
+        ui.detailBlock("PATIENT & INITIAL REGISTRATION SUMMARY", List.of(
+                new String[]{"Patient ID", patient.getPatientId()},
+                new String[]{"Name", patient.getName()},
+                new String[]{"Age / Gender", patient.getAge() + " / " + patient.getGender()},
+                new String[]{"Contact", safe(patient.getContact())},
+                new String[]{"Registered At", registeredAt.format(TIMESTAMP_FORMAT)},
+                new String[]{"Initial Symptoms", safe(patient.getSymptoms())},
+                new String[]{"Initial Triage", initialSeverity == null ? "-" : initialSeverity.name()},
+                new String[]{"Current Severity", patient.getEmergencyLevel().name()},
+                new String[]{"Current Status", patientStatus(patient)},
+                new String[]{"Assigned Doctor", safe(patient.getDoctorId())}
         ));
+
+        List<TriageRecord> triageHistory = hospitalService.getTriageHistory(patient.getPatientId());
+        List<TriageRecord> reassessments = triageHistory.stream()
+                .filter(TriageRecord::isReassessment)
+                .toList();
+        if (triageHistory.isEmpty()) {
+            showEmpty("No triage history records found for " + patient.getPatientId() + ".");
+        } else {
+            ui.table("TRIAGE & REASSESSMENT HISTORY",
+                    List.of("Time", "ID", "Previous", "New", "Staff", "Reason"),
+                    triageHistory.stream()
+                            .map(t -> List.of(
+                                    t.getTriagedAt().format(TIMESTAMP_FORMAT),
+                                    safe(t.getTriageRecordId()),
+                                    t.getPreviousSeverity() == null ? "INITIAL" : t.getPreviousSeverity().name(),
+                                    t.getNewSeverity().name(),
+                                    safe(t.getStaffId()),
+                                    safe(t.getReason())
+                            ))
+                            .toList());
+            if (reassessments.isEmpty()) {
+                showEmpty("No triage reassessments recorded for " + patient.getPatientId() + ".");
+            } else {
+                for (TriageRecord r : reassessments) {
+                    ui.detailBlock("REASSESSMENT " + safe(r.getTriageRecordId())
+                            + " (" + r.getTriagedAt().format(TIMESTAMP_FORMAT) + ")", List.of(
+                            new String[]{"Change", r.getPreviousSeverity() + " -> " + r.getNewSeverity()},
+                            new String[]{"Reason", safe(r.getReason())},
+                            new String[]{"Staff ID", safe(r.getStaffId())}
+                    ));
+                }
+            }
+        }
+
+        List<VitalSignRecord> vitals = hospitalService.getVitalsHistory(patient.getPatientId());
+        if (vitals.isEmpty()) {
+            showEmpty("No vitals measurements recorded for " + patient.getPatientId() + ".");
+        } else {
+            ui.table("VITALS HISTORY (CHRONOLOGICAL)",
+                    List.of("Time", "ID", "HR", "BP", "Temp(C)", "SpO2", "RR"),
+                    vitals.stream()
+                            .map(v -> List.of(
+                                    v.getRecordedAt().format(TIMESTAMP_FORMAT),
+                                    v.getVitalId(),
+                                    Integer.toString(v.getHeartRate()),
+                                    v.getSystolicBp() + "/" + v.getDiastolicBp(),
+                                    String.format(Locale.ROOT, "%.1f", v.getTemperatureCelsius()),
+                                    v.getOxygenSaturation() + "%",
+                                    Integer.toString(v.getRespiratoryRate())
+                            ))
+                            .toList());
+        }
+
+        List<MedicalRecord> encounters = hospitalService.getClinicalEncounters(patient.getPatientId());
+        if (encounters.isEmpty()) {
+            showEmpty("No clinical encounter records found for " + patient.getPatientId() + ".");
+        } else {
+            for (MedicalRecord encounter : encounters) {
+                ui.detailBlock("CLINICAL ENCOUNTER " + encounter.getRecordId()
+                        + " (" + encounter.getCreatedAt().format(TIMESTAMP_FORMAT) + ")", List.of(
+                        new String[]{"Doctor / Staff", safe(encounter.getDoctorId())},
+                        new String[]{"Diagnosis", safe(encounter.getDiagnosis())},
+                        new String[]{"Observations", safe(encounter.getNotes())},
+                        new String[]{"Treatment", safe(encounter.getTreatment())},
+                        new String[]{"Medications", safe(encounter.getMedications())},
+                        new String[]{"Discharge Instr.", safe(encounter.getDischargeInstructions())}
+                ));
+            }
+        }
 
         Map<String, Doctor> doctorsById = hospitalService.getDoctors().stream()
                 .collect(Collectors.toMap(Doctor::getDoctorId, d -> d, (first, ignored) -> first));
@@ -1030,6 +1584,14 @@ public class ConsoleMenu {
                     }).toList());
         }
 
+        List<TimelineEvent> timeline = buildConsolidatedTimeline(
+                patient, registeredAt, initialSeverity, triageHistory, vitals, encounters, admissions);
+        ui.table("CONSOLIDATED CLINICAL TIMELINE",
+                List.of("Time", "Type", "Summary"),
+                timeline.stream()
+                        .map(e -> List.of(e.occurredAt().format(TIMESTAMP_FORMAT), e.type(), e.summary()))
+                        .toList());
+
         List<AuditLogEntry> auditEntries = hospitalService.getAuditLog().stream()
                 .filter(e -> e.patientId().equalsIgnoreCase(patient.getPatientId()))
                 .toList();
@@ -1047,26 +1609,66 @@ public class ConsoleMenu {
         }
     }
 
+    private List<TimelineEvent> buildConsolidatedTimeline(Patient patient, LocalDateTime registeredAt,
+                                                          EmergencyLevel initialSeverity,
+                                                          List<TriageRecord> triageHistory,
+                                                          List<VitalSignRecord> vitals,
+                                                          List<MedicalRecord> encounters,
+                                                          List<Admission> admissions) {
+        List<TimelineEvent> events = new ArrayList<>();
+        events.add(new TimelineEvent(registeredAt, "REGISTRATION",
+                "Initial severity: " + (initialSeverity == null ? "-" : initialSeverity.name())
+                        + " | Symptoms: " + safe(patient.getSymptoms())));
+        for (TriageRecord t : triageHistory) {
+            if (t.isReassessment()) {
+                events.add(new TimelineEvent(t.getTriagedAt(), "TRIAGE REASSESS",
+                        t.getPreviousSeverity() + " -> " + t.getNewSeverity() + " (" + safe(t.getReason()) + ")"));
+            }
+        }
+        for (VitalSignRecord v : vitals) {
+            events.add(new TimelineEvent(v.getRecordedAt(), "VITALS",
+                    "HR " + v.getHeartRate() + ", BP " + v.getSystolicBp() + "/" + v.getDiastolicBp()
+                            + ", SpO2 " + v.getOxygenSaturation() + "%"));
+        }
+        for (MedicalRecord m : encounters) {
+            events.add(new TimelineEvent(m.getCreatedAt(), "ENCOUNTER",
+                    m.getRecordId() + ": " + safe(m.getDiagnosis())));
+        }
+        for (Admission a : admissions) {
+            events.add(new TimelineEvent(a.getAdmittedAt(), "ADMISSION",
+                    a.getAdmissionId() + " | Doctor " + a.getDoctorId() + ", Bed " + a.getBedId()));
+            if (a.getDischargedAt() != null) {
+                events.add(new TimelineEvent(a.getDischargedAt(), "DISCHARGE",
+                        a.getAdmissionId() + " discharged"));
+            }
+        }
+        events.sort(Comparator.comparing(TimelineEvent::occurredAt));
+        return events;
+    }
+
+    private record TimelineEvent(LocalDateTime occurredAt, String type, String summary) {
+    }
+
     private void showEmergencySummary() {
         List<Patient> patients = hospitalService.getPatients();
         List<Admission> activeAdmissions = hospitalService.getActiveAdmissions();
         List<Bed> beds = hospitalService.getBeds();
         List<Doctor> doctors = hospitalService.getDoctors();
+        WaitTimeSlaMonitor.SlaSummary sla = hospitalService.getSlaSummary();
 
-        List<Patient> waitingPatients = hospitalService.getTriageQueue();
-        long waiting = waitingPatients.size();
+        long waiting = sla.waitingCount();
         long criticalTotal = patients.stream().filter(p -> p.getEmergencyLevel() == EmergencyLevel.CRITICAL).count();
         long urgentTotal = patients.stream().filter(p -> p.getEmergencyLevel() == EmergencyLevel.URGENT).count();
         long normalTotal = patients.stream().filter(p -> p.getEmergencyLevel() == EmergencyLevel.NORMAL).count();
-        long criticalWaiting = waitingPatients.stream()
-                .filter(p -> p.getEmergencyLevel() == EmergencyLevel.CRITICAL)
-                .count();
+        long criticalWaiting = sla.criticalWaitingCount();
 
         long bedsAvailable = beds.stream().filter(Bed::isAvailable).count();
         long bedsOccupied = beds.stream().filter(b -> b.getStatus() == BedStatus.OCCUPIED).count();
         long bedsCleaning = beds.stream().filter(b -> b.getStatus() == BedStatus.CLEANING).count();
 
-        long doctorsAvailable = doctors.stream().filter(Doctor::isAvailable).count();
+        long doctorsAvailable = doctors.stream()
+                .filter(d -> d.isOnDuty() && d.isAvailable() && d.getActivePatientCount() == 0)
+                .count();
         long doctorsBusy = doctors.size() - doctorsAvailable;
 
         ui.header("EMERGENCY SUMMARY", "Live snapshot of patients, beds, doctors, and critical load");
@@ -1086,23 +1688,37 @@ public class ConsoleMenu {
     private void showAnalytics() {
         HospitalAnalytics.Overview overview = hospitalService.getAnalytics();
         long total = overview.getTotalPatients();
-        ui.header("HOSPITAL ANALYTICS", "Current patient acuity and resource utilization");
+        ui.header("HOSPITAL ANALYTICS", "Current patient acuity, wait-time SLA, and resource utilization");
         ui.table("PATIENT DISTRIBUTION", List.of("Measure", "Patients", "Share"), List.of(
                 List.of("Total registered", Long.toString(total), "100.0%"),
                 List.of("Critical", Long.toString(overview.getCriticalPatients()), percentage(overview.getCriticalPatients(), total)),
                 List.of("Urgent", Long.toString(overview.getUrgentPatients()), percentage(overview.getUrgentPatients(), total)),
-                List.of("Normal", Long.toString(overview.getNormalPatients()), percentage(overview.getNormalPatients(), total)),
-                List.of("Average wait (waiting patients)", String.format(Locale.ROOT, "%.1f min", overview.getAverageWaitingMinutes()), "-")
+                List.of("Normal", Long.toString(overview.getNormalPatients()), percentage(overview.getNormalPatients(), total))
+        ));
+        String complianceDisplay = overview.getWaitingPatients() == 0
+                ? "N/A (0 waiting)"
+                : String.format(Locale.ROOT, "%.1f%%", overview.getSlaCompliancePercentage());
+        ui.table("CURRENT WAIT-TIME & SLA COMPLIANCE", List.of("Metric", "Value"), List.of(
+                List.of("Currently waiting", Long.toString(overview.getWaitingPatients())),
+                List.of("Average wait (current)", String.format(Locale.ROOT, "%.1f min", overview.getAverageWaitingMinutes())),
+                List.of("Maximum wait (current)", String.format(Locale.ROOT, "%.1f min", overview.getMaxWaitingMinutes())),
+                List.of("Approaching SLA (>=80%)", Long.toString(overview.getApproachingSlaCount())),
+                List.of("Breached SLA (>=100%)", Long.toString(overview.getBreachedSlaCount())),
+                List.of("SLA compliance rate", complianceDisplay)
         ));
         double occupancy = overview.getBedOccupancyRate();
         ui.table("BED OCCUPANCY", List.of("Occupied", "Available", "Utilization"), List.of(
                 List.of(Long.toString(overview.getOccupiedBeds()), Long.toString(overview.getAvailableBeds()),
                         ui.progressBar(occupancy, 14))
         ));
-        ui.table("ADMISSION ACTIVITY", List.of("Active admissions", "Completed discharges"), List.of(
-                List.of(Long.toString(overview.getTotalAdmissions()), Long.toString(overview.getTotalDischarges()))
+        String historicalWaitDisplay = overview.getHistoricalAdmittedCount() == 0
+                ? "-"
+                : String.format(Locale.ROOT, "%.1f min", overview.getHistoricalAverageWaitMinutes());
+        ui.table("ADMISSION & HISTORICAL WAIT", List.of("Active", "Discharged", "Avg wait to admit"), List.of(
+                List.of(Long.toString(overview.getTotalAdmissions()), Long.toString(overview.getTotalDischarges()),
+                        historicalWaitDisplay)
         ));
-        ui.footer("Wait time is measured from patient arrival to now for patients not yet admitted.");
+        ui.footer("Current wait & SLA exclude admitted and discharged patients; arrival timestamp is preserved across reassessments.");
     }
 
     private void showAuditLog() {
@@ -1154,11 +1770,7 @@ public class ConsoleMenu {
     }
 
     private String waitingTime(Patient patient) {
-        long minutes = Math.max(0, Duration.between(
-                Instant.ofEpochMilli(patient.getArrivalTimeMillis()), Instant.now()).toMinutes());
-        long hours = minutes / 60;
-        long remainingMinutes = minutes % 60;
-        return hours == 0 ? remainingMinutes + "m" : hours + "h " + remainingMinutes + "m";
+        return WaitTimeSlaMonitor.formatDuration(hospitalService.evaluatePatientSla(patient).elapsed());
     }
 
     /** Care status: an admitted patient wins, otherwise history marks a discharge. */

@@ -15,12 +15,17 @@ public class Admission {
     private boolean active;
 
     public Admission(String admissionId, String patientId, String doctorId, String bedId, EmergencyLevel emergencyLevel) {
+        this(admissionId, patientId, doctorId, bedId, emergencyLevel, LocalDateTime.now());
+    }
+
+    public Admission(String admissionId, String patientId, String doctorId, String bedId,
+                     EmergencyLevel emergencyLevel, LocalDateTime admittedAt) {
         this.admissionId = admissionId;
         this.patientId = patientId;
         this.doctorId = doctorId;
         this.bedId = bedId;
         this.emergencyLevel = emergencyLevel;
-        this.admittedAt = LocalDateTime.now();
+        this.admittedAt = admittedAt != null ? admittedAt : LocalDateTime.now();
         this.active = true;
     }
 

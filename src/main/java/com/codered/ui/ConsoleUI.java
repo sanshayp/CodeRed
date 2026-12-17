@@ -2,6 +2,7 @@ package com.codered.ui;
 
 import com.codered.enums.BedStatus;
 import com.codered.enums.EmergencyLevel;
+import com.codered.enums.SlaState;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -110,12 +111,22 @@ public class ConsoleUI {
         ));
         System.out.println(formatColumns(
                 navItem("[3]", "Doctors & Workload"),
-                navItem("[11]", "Patient History"),
+                navItem("[10]", "Clinical Encounter"),
                 navItem("[9]", "Export CSV")
         ));
         System.out.println(formatColumns(
                 navItem("[4]", "Beds & Occupancy"),
+                navItem("[13]", "Record Vitals"),
+                ""
+        ));
+        System.out.println(formatColumns(
+                navItem("[11]", "Patient History"),
+                navItem("[14]", "Triage Reassess"),
+                ""
+        ));
+        System.out.println(formatColumns(
                 navItem("[12]", "Emergency Summary"),
+                "",
                 navItem("[0]", "Exit")
         ));
         System.out.println(color(GRAY, "─".repeat(PANEL_WIDTH)));
@@ -225,6 +236,21 @@ public class ConsoleUI {
         return available ? color(GREEN_BOLD, "[AVAILABLE]") : color(RED_BOLD, "[BUSY]");
     }
 
+    public String slaState(SlaState state) {
+        if (state == null) {
+            return color(GRAY, "UNKNOWN");
+        }
+        return switch (state) {
+            case BREACHED -> color(RED_BOLD, "BREACHED");
+            case APPROACHING -> color(CYAN_BOLD, "APPROACHING");
+            case NORMAL -> color(GREEN_BOLD, "NORMAL");
+        };
+    }
+
+    public void info(String message) {
+        System.out.println(color(CYAN, message));
+    }
+
     public void success(String message) {
         System.out.println(color(GREEN_BOLD, "[+] SUCCESS: " + message));
     }
@@ -295,6 +321,61 @@ public class ConsoleUI {
             }
             warning("Enter a whole number from " + minimum + " to " + maximum + ".");
         }
+    }
+
+    public double doubleValue(String message, double minimum, double maximum) {
+        while (true) {
+            String input = prompt(message);
+            if (input == null) {
+                throw new InputClosedException();
+            }
+            try {
+                double value = Double.parseDouble(input);
+                if (!Double.isNaN(value) && !Double.isInfinite(value) && value >= minimum && value <= maximum) {
+                    return value;
+                }
+            } catch (NumberFormatException ignored) {
+                // Validation feedback is provided below.
+            }
+            warning(String.format(Locale.ROOT, "Enter a number from %.1f to %.1f.", minimum, maximum));
+        }
+    }
+
+    public void detailBlock(String title, List<String[]> fields) {
+        if (title != null && !title.isBlank()) {
+            System.out.println();
+            System.out.println(color(CYAN_BOLD, title));
+        }
+        System.out.println(color(GRAY, "─".repeat(PANEL_WIDTH)));
+        for (String[] field : fields) {
+            String label = field.length > 0 && field[0] != null ? field[0] : "";
+            String value = field.length > 1 && field[1] != null && !field[1].isBlank() ? field[1] : "-";
+            String prefix = "  " + label + ": ";
+            int firstWidth = Math.max(20, PANEL_WIDTH - visibleLength(prefix));
+            List<String> lines = wrapPlainText(value, firstWidth, PANEL_WIDTH - 4);
+            System.out.println(color(CYAN_BOLD, "  " + label + ": ") + color(GRAY, lines.get(0)));
+            for (int i = 1; i < lines.size(); i++) {
+                System.out.println(color(GRAY, "    " + lines.get(i)));
+            }
+        }
+        System.out.println(color(GRAY, "─".repeat(PANEL_WIDTH)));
+    }
+
+    private List<String> wrapPlainText(String text, int firstLineWidth, int continuationWidth) {
+        List<String> lines = new ArrayList<>();
+        String remaining = text.trim();
+        int maxWidth = firstLineWidth;
+        while (remaining.length() > maxWidth) {
+            int split = remaining.lastIndexOf(' ', maxWidth);
+            if (split <= 0) {
+                split = maxWidth;
+            }
+            lines.add(remaining.substring(0, split).trim());
+            remaining = remaining.substring(split).trim();
+            maxWidth = continuationWidth;
+        }
+        lines.add(remaining);
+        return lines;
     }
 
     public boolean confirm(String message) {
@@ -390,25 +471,18 @@ public class ConsoleUI {
         if (visibleLength(text) <= width) {
             return text;
         }
-
-        // Never slice a string that still contains escape codes: cutting inside
-        // an ANSI sequence leaves a half-written code that the terminal renders
-        // as garbage and that breaks column alignment in the following cells.
         String plain = stripAnsi(text);
         String clipped = width <= 3
                 ? plain.substring(0, Math.min(width, plain.length()))
                 : plain.substring(0, Math.min(width - 3, plain.length())) + "...";
-
         String styles = leadingAnsiCodes(text);
         return styles.isEmpty() ? clipped : styles + clipped + RESET;
     }
 
-    /** Strip complete ANSI escape sequences so lengths and slicing use visible text only. */
     private String stripAnsi(String value) {
         return ANSI_PATTERN.matcher(value).replaceAll("");
     }
 
-    /** Preserve the style applied to a cell when its text is truncated. */
     private String leadingAnsiCodes(String value) {
         if (!ansiEnabled) {
             return "";

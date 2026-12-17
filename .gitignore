@@ -1,9 +1,19 @@
-# IntelliJ
+# Build output & compiled binaries
+/target/
+*.class
+
+# IntelliJ / IDE / OS temporary files
 .idea/
 *.iml
+.vscode/
+.DS_Store
+Thumbs.db
 
-# Local database credentials
+# Local database credentials & environment files
 /config/db.properties
+.env
+*.local.properties
 
-# Build output
-/target/
+# Generated CSV exports & logs
+/reports/
+*.log
